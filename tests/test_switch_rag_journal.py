@@ -125,6 +125,83 @@ class TestSwitchRagJournal(unittest.TestCase):
         self.assertEqual(loaded.index_generation, self.proc_index.get_generation())
         self.assertEqual(loaded.cited_clause_ids, ("CL-J-1",))
 
+    def test_version_basis_and_effective_batches_persist_and_roundtrip(self) -> None:
+        anchor = SentenceAnchor(
+            sentence="倒母线前先退备自投压板。",
+            clause_id="CL-J-1",
+            procedure_code="DL-OP-35KV-BUS",
+            version_label="v2.0",
+            clause_no="4.2.1",
+            quote_start=0,
+            quote_end=12,
+            quoted_excerpt="倒母线前先退备自投压板。",
+            clause_slot="4.2.1",
+            batch_id="BATCH-X",
+            basis_kind="CURRENT_BATCH",
+            supporting_batch_id="BATCH-X",
+        )
+        answer = GroundedAnswer(
+            answer_status="ANSWERED",
+            answer_text="1. 倒母线前先退备自投压板。",
+            anchors=(anchor,),
+            raw_logit=2.0,
+            uncalibrated_confidence=0.88,
+            calibrated_confidence=0.71,
+            ood_energy=0.22,
+            ood_rejected=False,
+            cited_clause_ids=("CL-J-1",),
+            version_basis=(
+                {
+                    "clause_id": "CL-J-1",
+                    "procedure_code": "DL-OP-35KV-BUS",
+                    "version_label": "v2.0",
+                    "clause_no": "4.2.1",
+                    "clause_slot": "4.2.1",
+                    "batch_id": "BATCH-X",
+                    "basis_kind": "CURRENT_BATCH",
+                    "supporting_batch_id": "BATCH-X",
+                },
+            ),
+            effective_batch_ids=("BATCH-X",),
+        )
+        reap = ReapAndRefreshResult(
+            cache_status="MISS_COMPUTED",
+            cache_key="key123",
+            retriggered_recall=False,
+            stage_order=("acl_snapshot", "answer_synth"),
+            fingerprint=CacheFingerprint(
+                code_version="1.0.0",
+                config_hash="cfg_abc",
+                upstream_digest="up_1",
+                acl_generation=self.acl_store.get_generation(),
+                index_generation=self.proc_index.get_generation(),
+            ),
+            stale_notices=(),
+            retained_clause_ids=(),
+            refreshed_clause_ids=("CL-J-1",),
+        )
+        entry = self.journal.append_turn(
+            session_id="SESS-BASIS",
+            turn_no=1,
+            operator_id="OP-DC",
+            substation_id="SUB-35KV-DONGCHENG",
+            raw_query="倒母线前备自投怎么操作？",
+            rewritten_query="倒母线前备自投怎么操作？",
+            equipment_tags=("10kV_BUS_II",),
+            answer=answer,
+            reap_result=reap,
+        )
+        loaded = self.journal.get_entry(entry.entry_id)
+        assert loaded is not None
+        self.assertEqual(loaded.effective_batch_ids, ("BATCH-X",))
+        self.assertEqual(loaded.version_basis[0]["batch_id"], "BATCH-X")
+        self.assertEqual(loaded.version_basis[0]["basis_kind"], "CURRENT_BATCH")
+        # 导出快照中保留版本依据
+        out_path = Path(self._tmp.name) / "basis_snapshot.json"
+        self.journal.export_atomic_json(out_path, session_id="SESS-BASIS")
+        data = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["entries"][0]["effective_batch_ids"], ["BATCH-X"])
+
     def test_verify_entry_currency_true_when_unchanged(self) -> None:
         entry_id = self._append_sample()
         check = self.journal.verify_entry_currency(entry_id)

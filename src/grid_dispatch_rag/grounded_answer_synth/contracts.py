@@ -52,6 +52,10 @@ class SentenceAnchor:
     quote_start: int
     quote_end: int
     quoted_excerpt: str
+    clause_slot: str = ""
+    batch_id: str | None = None
+    basis_kind: str = "LEGACY_VERSION"
+    supporting_batch_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +67,10 @@ class SentenceAnchor:
             "quote_start": self.quote_start,
             "quote_end": self.quote_end,
             "quoted_excerpt": self.quoted_excerpt,
+            "clause_slot": self.clause_slot,
+            "batch_id": self.batch_id,
+            "basis_kind": self.basis_kind,
+            "supporting_batch_id": self.supporting_batch_id,
         }
 
 
@@ -79,6 +87,8 @@ class GroundedAnswer:
     abstention_reason: str | None = None
     stale_warning: str | None = None
     cited_clause_ids: tuple[str, ...] = field(default_factory=tuple)
+    version_basis: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    effective_batch_ids: tuple[str, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -93,4 +103,6 @@ class GroundedAnswer:
             "abstention_reason": self.abstention_reason,
             "stale_warning": self.stale_warning,
             "cited_clause_ids": list(self.cited_clause_ids),
+            "version_basis": list(self.version_basis),
+            "effective_batch_ids": list(self.effective_batch_ids),
         }

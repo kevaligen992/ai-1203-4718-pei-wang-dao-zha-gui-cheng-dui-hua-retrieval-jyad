@@ -117,6 +117,8 @@ class GridDispatchRagPipeline:
                 "as_of": as_of,
                 "recall_status": recall_outcome.status_code,
                 "blocked_by_acl_count": recall_outcome.blocked_by_acl_count,
+                "effective_batch_ids": list(recall_outcome.effective_batch_ids),
+                "mixed_version_warning": recall_outcome.mixed_version_warning,
             },
         )
         return {
@@ -142,6 +144,50 @@ class GridDispatchRagPipeline:
             "current_acl_generation": self.acl_store.get_generation(),
             "current_index_generation": self.proc_index.get_generation(),
             "currency_checks": checks,
+        }
+
+    # ------------------------------------------------------------------
+    # 规程换版批次发布 / 撤回 / 支撑范围评估
+    # ------------------------------------------------------------------
+    def publish_procedure_batch(
+        self,
+        procedures: list[dict[str, Any]],
+        *,
+        batch_id: str | None = None,
+        substation_id: str | None = None,
+        batch_mode: str = "FULL",
+        note: str = "",
+    ) -> dict[str, Any]:
+        candidates = [ProcedureVersion.from_dict(item) for item in procedures]
+        result = self.proc_index.publish_batch(
+            candidates,
+            batch_id=batch_id,
+            substation_id=substation_id,
+            batch_mode=batch_mode,
+            note=note,
+        )
+        return result.to_dict()
+
+    def withdraw_procedure_batch(self, batch_id: str) -> dict[str, Any]:
+        result = self.proc_index.withdraw_batch(batch_id)
+        return result.to_dict()
+
+    def assess_batch_support(self, batch_id: str, *, as_of: str | None = None) -> dict[str, Any]:
+        assessment = self.proc_index.assess_batch_support(batch_id, as_of=as_of)
+        payload = assessment.to_dict()
+        payload["current_index_generation"] = self.proc_index.get_generation()
+        return payload
+
+    def list_procedure_batches(
+        self,
+        *,
+        substation_id: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        batches = self.proc_index.list_batches(substation_id=substation_id, status=status)
+        return {
+            "index_generation": self.proc_index.get_generation(),
+            "batches": batches,
         }
 
     def run_normal_demo(self, sample_dir: str | Path) -> dict[str, Any]:

@@ -28,6 +28,8 @@ class JournalEntry:
     equipment_tags: tuple[str, ...]
     created_at: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    version_basis: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    effective_batch_ids: tuple[str, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +55,8 @@ class JournalEntry:
             "equipment_tags": list(self.equipment_tags),
             "created_at": self.created_at,
             "metadata": self.metadata,
+            "version_basis": list(self.version_basis),
+            "effective_batch_ids": list(self.effective_batch_ids),
         }
 
 

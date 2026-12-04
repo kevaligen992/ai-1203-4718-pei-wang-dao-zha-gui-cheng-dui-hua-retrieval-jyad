@@ -82,12 +82,26 @@ class SwitchRagJournal:
                     citations_json TEXT NOT NULL,
                     equipment_tags_json TEXT NOT NULL,
                     metadata_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    version_basis_json TEXT NOT NULL DEFAULT '[]',
+                    effective_batch_ids_json TEXT NOT NULL DEFAULT '[]'
                 );
                 CREATE INDEX IF NOT EXISTS idx_journal_session ON switch_rag_journal(session_id, turn_no);
                 CREATE INDEX IF NOT EXISTS idx_journal_substation ON switch_rag_journal(substation_id, created_at);
                 """
             )
+            existing_cols = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(switch_rag_journal)").fetchall()
+            }
+            if "version_basis_json" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE switch_rag_journal ADD COLUMN version_basis_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "effective_batch_ids_json" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE switch_rag_journal ADD COLUMN effective_batch_ids_json TEXT NOT NULL DEFAULT '[]'"
+                )
 
     def append_turn(
         self,
@@ -129,6 +143,8 @@ class SwitchRagJournal:
             equipment_tags=equipment_tags,
             created_at=created_at,
             metadata=dict(metadata or {}),
+            version_basis=tuple(dict(item) for item in answer.version_basis),
+            effective_batch_ids=tuple(answer.effective_batch_ids),
         )
         with self._connect() as conn:
             conn.execute(
@@ -139,8 +155,9 @@ class SwitchRagJournal:
                     calibrated_confidence, ood_rejected, acl_generation,
                     index_generation, config_hash, code_version, cache_status,
                     reaped_count, cited_clause_ids_json, citations_json,
-                    equipment_tags_json, metadata_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    equipment_tags_json, metadata_json, created_at,
+                    version_basis_json, effective_batch_ids_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     entry.entry_id,
@@ -165,6 +182,8 @@ class SwitchRagJournal:
                     json.dumps(list(entry.equipment_tags), ensure_ascii=False),
                     json.dumps(entry.metadata, ensure_ascii=False),
                     entry.created_at,
+                    json.dumps(list(entry.version_basis), ensure_ascii=False),
+                    json.dumps(list(entry.effective_batch_ids), ensure_ascii=False),
                 ),
             )
         return entry
@@ -318,6 +337,7 @@ class SwitchRagJournal:
 
     @staticmethod
     def _row_to_entry(row: sqlite3.Row) -> JournalEntry:
+        keys = set(row.keys())
         return JournalEntry(
             entry_id=str(row["entry_id"]),
             session_id=str(row["session_id"]),
@@ -341,4 +361,10 @@ class SwitchRagJournal:
             equipment_tags=tuple(json.loads(row["equipment_tags_json"])),
             created_at=str(row["created_at"]),
             metadata=json.loads(row["metadata_json"]),
+            version_basis=tuple(json.loads(row["version_basis_json"]))
+            if "version_basis_json" in keys
+            else (),
+            effective_batch_ids=tuple(json.loads(row["effective_batch_ids_json"]))
+            if "effective_batch_ids_json" in keys
+            else (),
         )

@@ -237,6 +237,175 @@ class TestE2EWorkflow(unittest.TestCase):
         exp_data = json.loads(export_file.read_text(encoding="utf-8"))
         self.assertEqual(exp_data["entry_count"], 1)
 
+    def test_http_batch_publish_withdraw_and_support(self) -> None:
+        httpd = create_server("127.0.0.1", 0, config=self.config, sample_dir=SAMPLE_DIR)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+
+        def _post(path: str, payload: dict) -> dict:
+            req = urllib.request.Request(
+                f"{base}{path}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        def _get(path: str) -> dict:
+            with urllib.request.urlopen(f"{base}{path}", timeout=5) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        try:
+            publish = _post(
+                "/api/procedures/batches/publish",
+                {
+                    "batch_id": "HTTP-B1",
+                    "batch_mode": "PARTIAL",
+                    "procedures": [
+                        {
+                            "procedure_code": "DL-OP-35KV-BUS",
+                            "version_label": "v2.2",
+                            "substation_id": "SUB-35KV-DONGCHENG",
+                            "category": "BUS_TRANSFER",
+                            "clearance": "STATION_OPS",
+                            "status": "ACTIVE",
+                            "effective_from": "2026-12-03T10:00:00Z",
+                            "effective_to": None,
+                            "title": "母线倒闸 v2.2 局部改写",
+                            "clauses": [
+                                {
+                                    "clause_id": "CL-BUS-101-V22",
+                                    "clause_no": "4.2.1",
+                                    "equipment_tags": ["10kV_BUS_II", "BUS_TIE_100", "BZT"],
+                                    "exposure_rank": 2,
+                                    "text": "10kV II段母线倒母线前，须退出母联备自投压板并增加红外测温核查后再合上100母联断路器。",
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(publish["batch_mode"], "PARTIAL")
+            self.assertEqual(publish["batch_id"], "HTTP-B1")
+            batches = _get("/api/procedures/batches")
+            self.assertTrue(any(b["batch_id"] == "HTTP-B1" for b in batches["batches"]))
+            support = _get("/api/procedures/batches/HTTP-B1/support?as_of=2026-12-03T11:00:00Z")
+            self.assertIn("CL-BUS-101-V22", support["supported_clause_ids"])
+
+            # 撤回本批：后批（此前的 v2.1）已不存在，回退到原 v2.0 仍可查
+            withdraw = _post("/api/procedures/batches/withdraw", {"batch_id": "HTTP-B1"})
+            self.assertTrue(withdraw["withdrawn_only_version_labels"])
+
+            # 批量撤回后再发布一个整批，验证整批切换
+            publish2 = _post(
+                "/api/procedures/batches/publish",
+                {
+                    "batch_id": "HTTP-B2",
+                    "batch_mode": "FULL",
+                    "procedures": [
+                        {
+                            "procedure_code": "DL-OP-35KV-BUS",
+                            "version_label": "v3.0",
+                            "substation_id": "SUB-35KV-DONGCHENG",
+                            "category": "BUS_TRANSFER",
+                            "clearance": "STATION_OPS",
+                            "status": "ACTIVE",
+                            "effective_from": "2026-12-03T12:00:00Z",
+                            "effective_to": None,
+                            "title": "母线倒闸 v3.0 整批",
+                            "clauses": [
+                                {
+                                    "clause_id": "CL-BUS-101-V30",
+                                    "clause_no": "4.2.1",
+                                    "equipment_tags": ["10kV_BUS_II", "BUS_TIE_100", "BZT"],
+                                    "exposure_rank": 2,
+                                    "text": "10kV II段母线倒母线前须退出备自投压板并核对母联开关合位后合上100母联断路器。",
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(publish2["index_generation"], withdraw["index_generation"] + 1)
+            ask = _post(
+                "/api/sessions/ask",
+                {
+                    "session_id": "HTTP-BATCH-S",
+                    "operator_id": "OP-DONGCHENG-01",
+                    "substation_id": "SUB-35KV-DONGCHENG",
+                    "query": "10kV II段母线倒母线前备自投压板和100母联断路器怎么操作？",
+                    "as_of": "2026-12-03T12:30:00Z",
+                },
+            )
+            self.assertEqual(ask["answer"]["answer_status"], "ANSWERED")
+            self.assertIn("HTTP-B2", ask["answer"]["effective_batch_ids"])
+            self.assertIn("CL-BUS-101-V30", ask["answer"]["cited_clause_ids"])
+            self.assertIn("现行批次 HTTP-B2", ask["answer"]["answer_text"])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=3)
+
+    def test_http_batch_withdraw_twice_returns_409(self) -> None:
+        httpd = create_server("127.0.0.1", 0, config=self.config, sample_dir=SAMPLE_DIR)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            req = urllib.request.Request(
+                f"{base}/api/procedures/batches/publish",
+                data=json.dumps(
+                    {
+                        "batch_id": "HTTP-DUP",
+                        "procedures": [
+                            {
+                                "procedure_code": "DL-OP-35KV-GND",
+                                "version_label": "v9",
+                                "substation_id": "SUB-35KV-DONGCHENG",
+                                "category": "GROUNDING",
+                                "clearance": "STATION_OPS",
+                                "status": "ACTIVE",
+                                "effective_from": "2026-12-03T10:00:00Z",
+                                "effective_to": None,
+                                "title": "dup",
+                                "clauses": [
+                                    {
+                                        "clause_id": "CL-GND-V9",
+                                        "clause_no": "5.1.1",
+                                        "equipment_tags": [],
+                                        "text": "验电挂接地线规程 v9。",
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                resp.read()
+            withdraw_req = urllib.request.Request(
+                f"{base}/api/procedures/batches/withdraw",
+                data=json.dumps({"batch_id": "HTTP-DUP"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(withdraw_req, timeout=5) as resp:
+                resp.read()
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(withdraw_req, timeout=5)
+            self.assertEqual(ctx.exception.code, 409)
+            ctx.exception.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=3)
+
 
 if __name__ == "__main__":
     unittest.main()

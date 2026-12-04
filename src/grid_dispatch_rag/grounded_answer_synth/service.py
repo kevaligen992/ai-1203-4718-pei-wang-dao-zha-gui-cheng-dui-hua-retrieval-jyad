@@ -225,12 +225,18 @@ class GroundedAnswerSynthesizer:
         lines: list[str] = []
         if stale_warning:
             lines.append(f"[版本更新提醒] {stale_warning}")
+        if recall_outcome.mixed_version_warning:
+            lines.append(f"[版本混用告警] {recall_outcome.mixed_version_warning}")
         for idx, anchor in enumerate(anchors, start=1):
+            basis_suffix = self._basis_suffix(anchor)
             lines.append(
                 f"{idx}. {anchor.sentence} "
                 f"[依据 {anchor.procedure_code} {anchor.version_label} 第{anchor.clause_no}条"
-                f"({anchor.quote_start}:{anchor.quote_end})]"
+                f"({anchor.quote_start}:{anchor.quote_end}){basis_suffix}]"
             )
+        basis_summary = self._format_version_basis(anchors, recall_outcome)
+        if basis_summary:
+            lines.append(f"[版本依据] {basis_summary}")
 
         return GroundedAnswer(
             answer_status="ANSWERED",
@@ -244,7 +250,57 @@ class GroundedAnswerSynthesizer:
             abstention_reason=None,
             stale_warning=stale_warning,
             cited_clause_ids=tuple(anchor.clause_id for anchor in anchors),
+            version_basis=tuple(
+                {
+                    "clause_id": anchor.clause_id,
+                    "procedure_code": anchor.procedure_code,
+                    "version_label": anchor.version_label,
+                    "clause_no": anchor.clause_no,
+                    "clause_slot": anchor.clause_slot,
+                    "batch_id": anchor.batch_id,
+                    "basis_kind": anchor.basis_kind,
+                    "supporting_batch_id": anchor.supporting_batch_id,
+                }
+                for anchor in anchors
+            ),
+            effective_batch_ids=recall_outcome.effective_batch_ids,
         )
+
+    @staticmethod
+    def _basis_suffix(anchor: SentenceAnchor) -> str:
+        if anchor.basis_kind == "INHERITED_FROM_EARLIER_BATCH" and anchor.supporting_batch_id:
+            return f"，继承自前批 {anchor.supporting_batch_id} 未改写条款"
+        if anchor.batch_id:
+            return f"，当前批次 {anchor.batch_id}"
+        return ""
+
+    @staticmethod
+    def _format_version_basis(
+        anchors: tuple[SentenceAnchor, ...],
+        recall_outcome: RecallOutcome,
+    ) -> str | None:
+        """在答复尾部显式说明实际采用的版本/批次依据，区分现行批与继承批。"""
+        if not anchors:
+            return None
+        current_batches = sorted(
+            {a.batch_id for a in anchors
+             if a.batch_id and a.basis_kind != "INHERITED_FROM_EARLIER_BATCH"}
+        )
+        inherited = sorted(
+            {a.supporting_batch_id for a in anchors
+             if a.basis_kind == "INHERITED_FROM_EARLIER_BATCH" and a.supporting_batch_id}
+        )
+        legacy = [a for a in anchors if a.basis_kind == "LEGACY_VERSION"]
+        parts: list[str] = []
+        if current_batches:
+            parts.append("现行批次 " + "、".join(current_batches))
+        if inherited:
+            parts.append("另引用前批未改写条款来自 " + "、".join(inherited))
+        if legacy and not current_batches:
+            parts.append(f"采用历史版本依据（共 {len(legacy)} 条）")
+        versions = sorted({f"{a.procedure_code}@{a.version_label}" for a in anchors})
+        parts.append("采用版本 " + "、".join(versions))
+        return "；".join(parts)
 
     @staticmethod
     def _compute_evidence_logit(top_hit: RecallHit, resolved_query: ResolvedQuery) -> float:
@@ -290,6 +346,10 @@ class GroundedAnswerSynthesizer:
             quote_start=quote_start,
             quote_end=quote_end,
             quoted_excerpt=excerpt,
+            clause_slot=hit.clause_slot or hit.clause_no,
+            batch_id=hit.batch_id,
+            basis_kind=hit.basis_kind,
+            supporting_batch_id=hit.supporting_batch_id,
         )
 
     @staticmethod

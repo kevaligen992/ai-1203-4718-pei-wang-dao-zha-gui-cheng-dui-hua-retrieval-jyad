@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlparse
 from grid_dispatch_rag.config import RuntimeConfig
 from grid_dispatch_rag.pipeline import GridDispatchRagPipeline
 from grid_dispatch_rag.procedure_ver_index import (
+    BatchAlreadyWithdrawnError,
     EffectiveOverlapError,
     ProcedureValidationError,
     ProcedureVersion,
@@ -30,6 +31,10 @@ ROUTE_CATALOG: list[dict[str, str]] = [
     {"method": "GET", "path": "/api/procedures", "summary": "查询配网倒闸规程版本列表"},
     {"method": "POST", "path": "/api/procedures", "summary": "登记新规程版本并检测时间窗重叠"},
     {"method": "POST", "path": "/api/procedures/supersede", "summary": "升版规程并作废旧版递增世代"},
+    {"method": "GET", "path": "/api/procedures/batches", "summary": "查询规程换版批次列表"},
+    {"method": "POST", "path": "/api/procedures/batches/publish", "summary": "成批原子发布规程条款并整批切换"},
+    {"method": "POST", "path": "/api/procedures/batches/withdraw", "summary": "安全撤回整批规程并保留后批独立生效条款"},
+    {"method": "GET", "path": "/api/procedures/batches/{batch_id}/support", "summary": "评估批次仍可支撑的答复条款范围"},
     {"method": "POST", "path": "/api/sessions/ask", "summary": "执行多轮倒闸规程对话检索与重检"},
     {"method": "GET", "path": "/api/sessions/{session_id}/audit", "summary": "审计会话历史依据单现行状态"},
     {"method": "POST", "path": "/api/journal/export", "summary": "原子导出问答台账 JSON 快照"},
@@ -121,7 +126,31 @@ class GridDispatchRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/procedures/batches":
+            substation_id = query.get("substation_id", [None])[0]
+            status = query.get("status", [None])[0]
+            self._send_json(
+                HTTPStatus.OK,
+                pipe.list_procedure_batches(substation_id=substation_id, status=status),
+            )
+            return
+
         parts = [seg for seg in path.split("/") if seg]
+        if (
+            len(parts) == 5
+            and parts[0] == "api"
+            and parts[1] == "procedures"
+            and parts[2] == "batches"
+            and parts[4] == "support"
+        ):
+            batch_id = parts[3]
+            as_of = query.get("as_of", [None])[0]
+            self._send_json(
+                HTTPStatus.OK,
+                pipe.assess_batch_support(batch_id, as_of=as_of),
+            )
+            return
+
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions" and parts[3] == "audit":
             session_id = parts[2]
             self._send_json(HTTPStatus.OK, pipe.audit_session(session_id))
@@ -188,6 +217,22 @@ class GridDispatchRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/procedures/batches/publish":
+                payload = pipe.publish_procedure_batch(
+                    list(body.get("procedures", [])),
+                    batch_id=body.get("batch_id"),
+                    substation_id=body.get("substation_id"),
+                    batch_mode=str(body.get("batch_mode", "FULL")),
+                    note=str(body.get("note", "")),
+                )
+                self._send_json(HTTPStatus.CREATED, payload)
+                return
+
+            if path == "/api/procedures/batches/withdraw":
+                payload = pipe.withdraw_procedure_batch(str(body["batch_id"]))
+                self._send_json(HTTPStatus.OK, payload)
+                return
+
             if path == "/api/sessions/ask":
                 result = pipe.ask_turn(
                     session_id=str(body["session_id"]),
@@ -208,7 +253,7 @@ class GridDispatchRequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"未找到路由: {path}"})
-        except (StaleAclVersionError, StaleProcedureVersionError, EffectiveOverlapError) as exc:
+        except (StaleAclVersionError, StaleProcedureVersionError, EffectiveOverlapError, BatchAlreadyWithdrawnError) as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except (AclValidationError, ProcedureValidationError, KeyError, ValueError, json.JSONDecodeError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

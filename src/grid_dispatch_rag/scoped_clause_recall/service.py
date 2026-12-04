@@ -89,9 +89,7 @@ class ScopedClauseRecallService:
     ) -> RecallOutcome:
         policy = policy_override or self._policy
         acl_gen = self._acl_store.get_generation()
-        idx_gen = self._proc_index.get_generation()
-
-        active_clauses = self._proc_index.query_active_clauses(
+        active_clauses, idx_gen = self._proc_index.snapshot_effective_clauses(
             substation_id=substation_id,
             as_of=as_of,
         )
@@ -225,8 +223,15 @@ class ScopedClauseRecallService:
                 blocked_by_acl_count=len(blocked_reasons),
                 hits=(),
                 blocked_reasons=tuple(blocked_reasons[:6]),
+                effective_batch_ids=tuple(
+                    sorted({c.batch_id for c in active_clauses if c.batch_id})
+                ),
             )
 
+        batch_ids = tuple(
+            sorted({hit.batch_id for hit in filtered_hits if hit.batch_id})
+        )
+        mixed_warning = self._detect_mixed_version(filtered_hits)
         return RecallOutcome(
             status_code="OK",
             operator_id=operator_id,
@@ -238,7 +243,27 @@ class ScopedClauseRecallService:
             blocked_by_acl_count=len(blocked_reasons),
             hits=tuple(filtered_hits),
             blocked_reasons=tuple(blocked_reasons[:6]),
+            effective_batch_ids=batch_ids,
+            mixed_version_warning=mixed_warning,
         )
+
+    @staticmethod
+    def _detect_mixed_version(hits: Sequence[RecallHit]) -> str | None:
+        """检测同一答复是否混用同规程的不同版本（继承条款除外）。
+
+        新版整批（FULL）生效时，同规程不允许同时出现两版现行条款。若出现，
+        说明有效版本解析出现撕裂，应显式告警。PARTIAL 批的继承条款会带
+        basis_kind=INHERITED_FROM_EARLIER_BATCH，属于合法链路，不计入混用。
+        """
+        by_procedure: dict[str, set[str]] = {}
+        for hit in hits:
+            if hit.basis_kind == "INHERITED_FROM_EARLIER_BATCH":
+                continue
+            by_procedure.setdefault(hit.procedure_code, set()).add(hit.version_label)
+        mixed = [code for code, versions in by_procedure.items() if len(versions) > 1]
+        if not mixed:
+            return None
+        return "同一答复混用同规程多个版本: " + "、".join(sorted(mixed))
 
     def fuse_channel_scores(
         self,
@@ -296,6 +321,10 @@ class ScopedClauseRecallService:
                     ips_factor=ips_factor,
                     final_score=final_score,
                     matched_terms=matched_terms_map.get(cid, ()),
+                    clause_slot=clause.slot_key,
+                    batch_id=clause.batch_id,
+                    basis_kind=clause.basis_kind,
+                    supporting_batch_id=clause.supporting_batch_id,
                 )
             )
         hits.sort(key=lambda item: (-item.final_score, item.clause_id))

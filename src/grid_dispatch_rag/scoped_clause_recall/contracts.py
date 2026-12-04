@@ -51,6 +51,10 @@ class RecallHit:
     ips_factor: float
     final_score: float
     matched_terms: tuple[str, ...] = field(default_factory=tuple)
+    clause_slot: str = ""
+    batch_id: str | None = None
+    basis_kind: str = "LEGACY_VERSION"
+    supporting_batch_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -71,6 +75,10 @@ class RecallHit:
             "ips_factor": round(self.ips_factor, 6),
             "final_score": round(self.final_score, 6),
             "matched_terms": list(self.matched_terms),
+            "clause_slot": self.clause_slot,
+            "batch_id": self.batch_id,
+            "basis_kind": self.basis_kind,
+            "supporting_batch_id": self.supporting_batch_id,
         }
 
 
@@ -86,6 +94,8 @@ class RecallOutcome:
     blocked_by_acl_count: int
     hits: tuple[RecallHit, ...]
     blocked_reasons: tuple[str, ...] = field(default_factory=tuple)
+    effective_batch_ids: tuple[str, ...] = field(default_factory=tuple)
+    mixed_version_warning: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -99,6 +109,8 @@ class RecallOutcome:
             "blocked_by_acl_count": self.blocked_by_acl_count,
             "hits": [item.to_dict() for item in self.hits],
             "blocked_reasons": list(self.blocked_reasons),
+            "effective_batch_ids": list(self.effective_batch_ids),
+            "mixed_version_warning": self.mixed_version_warning,
         }
 
 
